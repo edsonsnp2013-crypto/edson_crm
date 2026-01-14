@@ -1,798 +1,126 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import {
-  GoogleAuthProvider,
-  signInWithPopup,
-  signOut,
-  onAuthStateChanged,
-} from "firebase/auth";
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  onSnapshot,
-  runTransaction,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-} from "firebase/firestore";
-import * as XLSX from "xlsx";
-import { jsPDF } from "jspdf";
-
-import { auth, db } from "./firebase";
-
-/**
- * CRM Pesquisa (Firebase)
- * - 1 cliente por WhatsApp (docId = whatsapp)
- * - 1 cliente começa com 1 ticket
- * - Indicação gera: (1) cliente indicado + (2) ticket bônus para indicador
- * - Buscar por número do ticket abre o dono
- * - Exportar: Excel CRM + PDF só números
- */
-
-const STATUS = ["Novo", "Em contato", "Agendado", "Visitou", "Fechado", "Perdido"];
-
-const OPTIONS = {
-  possuiImovel: ["Não", "Sim"],
-  finalidade: ["Morar", "Investir", "Lazer"],
-  pesa: ["Aluguel", "Estabilidade", "Insegurança", "Nunca pensei"],
-  trava: ["Entrada", "Parcela", "Nome/SPC", "Falta de info"],
-  querSaber: ["Sim", "Depende", "Talvez", "Não"],
-  preferencia: ["Terreno", "Casa", "Apto", "Tanto faz"],
-};
-
-function normalizePhone(v) {
-  return String(v ?? "").replace(/\D+/g, "").slice(0, 13);
-}
-function normalizeTicket(v) {
-  return String(v ?? "").replace(/\D+/g, "").slice(0, 8);
+/* fake-tailwind.css — subset mínimo pra esse CRM ficar bonito sem Tailwind */
+:root{
+  --bg:#fafafa;
+  --card:#ffffff;
+  --text:#0a0a0a;
+  --muted:#525252;
+  --border:#e5e5e5;
+  --soft:#f5f5f5;
 }
 
-function Pill({ children }) {
-  return (
-    <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-xs">
-      {children}
-    </span>
-  );
+*{ box-sizing:border-box; }
+html,body{ height:100%; }
+body{
+  margin:0;
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+  color:var(--text);
+  background:var(--bg);
 }
 
-function Field({ label, children }) {
-  return (
-    <label className="block">
-      <div className="mb-1 text-xs font-medium text-neutral-600">{label}</div>
-      {children}
-    </label>
-  );
+/* Layout base */
+.min-h-screen{ min-height:100vh; }
+.bg-neutral-50{ background:var(--bg); }
+.bg-white{ background:var(--card); }
+.mx-auto{ margin-left:auto; margin-right:auto; }
+.max-w-6xl{ max-width: 1100px; }
+.px-4{ padding-left:16px; padding-right:16px; }
+.py-6{ padding-top:24px; padding-bottom:24px; }
+.p-4{ padding:16px; }
+.p-3{ padding:12px; }
+.p-6{ padding:24px; }
+.mt-1{ margin-top:4px; }
+.mt-2{ margin-top:8px; }
+.mt-3{ margin-top:12px; }
+.mt-4{ margin-top:16px; }
+.mt-6{ margin-top:24px; }
+.mb-1{ margin-bottom:4px; }
+
+/* Flex / grid */
+.flex{ display:flex; }
+.flex-col{ flex-direction:column; }
+.items-center{ align-items:center; }
+.items-end{ align-items:flex-end; }
+.justify-between{ justify-content:space-between; }
+.gap-2{ gap:8px; }
+.gap-3{ gap:12px; }
+.gap-4{ gap:16px; }
+.flex-wrap{ flex-wrap:wrap; }
+.flex-1{ flex:1 1 auto; }
+.shrink-0{ flex-shrink:0; }
+
+.grid{ display:grid; }
+.grid-cols-1{ grid-template-columns:1fr; }
+.grid-cols-2{ grid-template-columns:repeat(2, 1fr); }
+.gap-3{ gap:12px; }
+.gap-4{ gap:16px; }
+
+/* Responsivo: sm >= 640px, lg >= 1024px */
+@media (min-width:640px){
+  .sm\:flex-row{ flex-direction:row; }
+  .sm\:items-center{ align-items:center; }
+  .sm\:items-end{ align-items:flex-end; }
+  .sm\:justify-between{ justify-content:space-between; }
+  .sm\:grid-cols-2{ grid-template-columns:repeat(2, 1fr); }
+  .sm\:grid-cols-3{ grid-template-columns:repeat(3, 1fr); }
+  .sm\:w-56{ width:224px; }
+}
+@media (min-width:1024px){
+  .lg\:grid-cols-3{ grid-template-columns:repeat(3, 1fr); }
+  .lg\:col-span-1{ grid-column: span 1 / span 1; }
+  .lg\:col-span-2{ grid-column: span 2 / span 2; }
 }
 
-function RadioRow({ value, onChange, options, name }) {
-  return (
-    <div className="flex flex-wrap gap-2">
-      {options.map((opt) => (
-        <label
-          key={opt}
-          className={
-            "cursor-pointer select-none rounded-xl border px-3 py-1.5 text-sm transition " +
-            (value === opt
-              ? "border-neutral-900 bg-neutral-900 text-white"
-              : "border-neutral-200 bg-white hover:border-neutral-300")
-          }
-        >
-          <input
-            className="hidden"
-            type="radio"
-            name={name}
-            checked={value === opt}
-            onChange={() => onChange(opt)}
-          />
-          {opt}
-        </label>
-      ))}
-    </div>
-  );
+/* Tipografia */
+.text-2xl{ font-size:24px; }
+.text-lg{ font-size:18px; }
+.text-base{ font-size:16px; }
+.text-sm{ font-size:14px; }
+.text-xs{ font-size:12px; }
+.font-semibold{ font-weight:600; }
+.font-medium{ font-weight:500; }
+.tracking-tight{ letter-spacing:-0.02em; }
+.text-neutral-600{ color:var(--muted); }
+.text-neutral-700{ color:#404040; }
+.text-neutral-900{ color:var(--text); }
+
+/* Componentes */
+.rounded-2xl{ border-radius:16px; }
+.rounded-xl{ border-radius:12px; }
+.rounded-full{ border-radius:999px; }
+.border{ border:1px solid var(--border); }
+.shadow-sm{ box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+.outline-none{ outline:none; }
+.truncate{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+button, select, input, textarea{ font:inherit; }
+input, select, textarea{
+  border:1px solid var(--border);
+  border-radius:12px;
+  padding:10px 12px;
+  background:#fff;
 }
-
-function Modal({ open, title, children, onClose }) {
-  if (!open) return null;
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
-      <div className="relative w-full max-w-4xl rounded-2xl bg-white shadow-xl">
-        <div className="flex items-center justify-between gap-3 border-b p-4">
-          <div className="text-base font-semibold">{title}</div>
-          <button
-            onClick={onClose}
-            className="rounded-xl border px-3 py-1.5 text-sm font-medium hover:bg-neutral-50"
-          >
-            Fechar
-          </button>
-        </div>
-        <div className="p-4">{children}</div>
-      </div>
-    </div>
-  );
-}
-
-async function ensureTicketUnique(ticket) {
-  const tRef = doc(db, "tickets", String(ticket));
-  const snap = await getDoc(tRef);
-  return !snap.exists();
-}
-
-/** contador meta/counters { nextTicket: 1000 } */
-async function allocateNextTicket() {
-  const counterRef = doc(db, "meta", "counters");
-  return await runTransaction(db, async (tx) => {
-    const snap = await tx.get(counterRef);
-    let next = 1000;
-
-    if (snap.exists()) next = Number(snap.data().nextTicket ?? 1000);
-    else tx.set(counterRef, { nextTicket: 1000 }, { merge: true });
-
-    // se já existir, avança um pouco (caso raro)
-    let probe = next;
-    for (let i = 0; i < 50; i++) {
-      const tRef = doc(db, "tickets", String(probe));
-      const tSnap = await tx.get(tRef);
-      if (!tSnap.exists()) break;
-      probe++;
-    }
-    next = probe;
-
-    tx.set(counterRef, { nextTicket: next + 1 }, { merge: true });
-    return String(next);
-  });
-}
-
-async function addTicketToClient(clientId, ticketNumber) {
-  const t = String(ticketNumber);
-  const tRef = doc(db, "tickets", t);
-  const cRef = doc(db, "clientes", clientId);
-
-  await runTransaction(db, async (tx) => {
-    const tSnap = await tx.get(tRef);
-    if (tSnap.exists()) throw new Error(`Ticket ${t} já existe.`);
-
-    const cSnap = await tx.get(cRef);
-    if (!cSnap.exists()) throw new Error("Cliente não encontrado.");
-
-    const data = cSnap.data();
-    const nums = Array.isArray(data.numeros) ? data.numeros : [];
-    const updated = Array.from(new Set([...nums, t]));
-
-    tx.set(
-      tRef,
-      { numero: t, clienteId: clientId, criadoEm: serverTimestamp() },
-      { merge: true }
-    );
-
-    tx.update(cRef, { numeros: updated, atualizadoEm: serverTimestamp() });
-  });
-
-  return t;
-}
-
-async function createClientIfNotExists({ whatsapp, nome, indicadoPor, firstTicket }) {
-  const id = normalizePhone(whatsapp);
-  if (!id) throw new Error("Informe o WhatsApp.");
-
-  const cRef = doc(db, "clientes", id);
-  const snap = await getDoc(cRef);
-  if (snap.exists()) return { id, existed: true };
-
-  let ticket = firstTicket ? String(firstTicket) : await allocateNextTicket();
-  ticket = normalizeTicket(ticket);
-  if (!ticket) throw new Error("Ticket inválido.");
-  if (!(await ensureTicketUnique(ticket))) throw new Error(`O número ${ticket} já está em uso.`);
-
-  await setDoc(
-    cRef,
-    {
-      nome: String(nome || "").trim(),
-      whatsapp: id,
-      status: "Novo",
-      numeros: [ticket],
-      indicadoPor: indicadoPor ? normalizePhone(indicadoPor) : "",
-      possuiImovel: "",
-      finalidade: "",
-      pesa: "",
-      trava: "",
-      querSaber: "",
-      preferencia: "",
-      obs: "",
-      criadoEm: serverTimestamp(),
-      atualizadoEm: serverTimestamp(),
-    },
-    { merge: true }
-  );
-
-  await setDoc(
-    doc(db, "tickets", String(ticket)),
-    { numero: String(ticket), clienteId: id, criadoEm: serverTimestamp() },
-    { merge: true }
-  );
-
-  return { id, existed: false, ticket };
-}
-
-function LeadCard({ lead, onOpen, onDelete }) {
-  return (
-    <div className="rounded-2xl border bg-white p-4 shadow-sm">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="text-lg font-semibold">{lead.nome || "(sem nome)"}</div>
-            <Pill>{lead.status || "Novo"}</Pill>
-          </div>
-          <div className="mt-1 text-sm text-neutral-600">WhatsApp: {lead.whatsapp}</div>
-          <div className="mt-1 text-sm text-neutral-700">
-            Tickets: <span className="font-medium">{(lead.numeros || []).length}</span>
-          </div>
-        </div>
-        <div className="flex shrink-0 gap-2">
-          <button
-            onClick={onOpen}
-            className="rounded-xl bg-neutral-900 px-3 py-2 text-sm font-medium text-white hover:opacity-90"
-          >
-            Abrir
-          </button>
-          <button
-            onClick={onDelete}
-            className="rounded-xl border px-3 py-2 text-sm font-medium hover:bg-neutral-50"
-          >
-            Excluir
-          </button>
-        </div>
-      </div>
-
-      <div className="mt-3 flex flex-wrap gap-2">
-        {(lead.numeros || []).slice(0, 8).map((n) => (
-          <Pill key={n}>#{n}</Pill>
-        ))}
-        {(lead.numeros || []).length > 8 && <Pill>+{(lead.numeros || []).length - 8}</Pill>}
-      </div>
-    </div>
-  );
-}
-
-export default function App() {
-  const [user, setUser] = useState(null);
-  const [authReady, setAuthReady] = useState(false);
-
-  const [leads, setLeads] = useState([]);
-  const [queryText, setQueryText] = useState("");
-  const [statusFilter, setStatusFilter] = useState("Todos");
-
-  const [selectedId, setSelectedId] = useState(null);
-  const selected = useMemo(
-    () => leads.find((l) => l.whatsapp === selectedId) || null,
-    [leads, selectedId]
-  );
-
-  const numeroRef = useRef(null);
-
-  const [draft, setDraft] = useState({
-    whatsapp: "",
-    nome: "",
-    status: "Novo",
-    possuiImovel: "",
-    finalidade: "",
-    pesa: "",
-    trava: "",
-    querSaber: "",
-    preferencia: "",
-    obs: "",
-  });
-
-  const [ticketMode, setTicketMode] = useState("auto"); // auto | manual
-  const [ticketManual, setTicketManual] = useState("");
-
-  const [indicando, setIndicando] = useState({ whatsapp: "", nome: "" });
-
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setUser(u || null);
-      setAuthReady(true);
-    });
-    return () => unsub();
-  }, []);
-
-  useEffect(() => {
-    if (!user) {
-      setLeads([]);
-      return;
-    }
-
-    const unsub = onSnapshot(collection(db, "clientes"), (snap) => {
-      const arr = snap.docs.map((d) => ({ whatsapp: d.id, ...d.data() }));
-      setLeads(arr);
-    });
-
-    return () => unsub();
-  }, [user]);
-
-  const filtered = useMemo(() => {
-    const q = queryText.trim().toLowerCase();
-    return leads
-      .filter((l) => {
-        if (statusFilter !== "Todos" && (l.status || "Novo") !== statusFilter) return false;
-        if (!q) return true;
-        return (
-          String(l.whatsapp || "").includes(q) ||
-          String(l.nome || "").toLowerCase().includes(q) ||
-          (Array.isArray(l.numeros) ? l.numeros.join(",").includes(q) : false)
-        );
-      })
-      .sort((a, b) => (a.nome || "").localeCompare(b.nome || ""));
-  }, [leads, queryText, statusFilter]);
-
-  async function login() {
-    await signInWithPopup(auth, new GoogleAuthProvider());
-  }
-  async function logout() {
-    await signOut(auth);
-  }
-
-  function resetDraft() {
-    setDraft({
-      whatsapp: "",
-      nome: "",
-      status: "Novo",
-      possuiImovel: "",
-      finalidade: "",
-      pesa: "",
-      trava: "",
-      querSaber: "",
-      preferencia: "",
-      obs: "",
-    });
-    setTicketMode("auto");
-    setTicketManual("");
-    setTimeout(() => numeroRef.current?.focus(), 0);
-  }
-
-  async function createNewClient() {
-    const whatsapp = normalizePhone(draft.whatsapp);
-    if (!whatsapp) return alert("Informe o WhatsApp (só números).");
-
-    const firstTicket = ticketMode === "manual" ? normalizeTicket(ticketManual) : "";
-    if (ticketMode === "manual" && !firstTicket) return alert("Informe o número do sorteio.");
-
-    try {
-      const res = await createClientIfNotExists({
-        whatsapp,
-        nome: draft.nome,
-        indicadoPor: "",
-        firstTicket: firstTicket || undefined,
-      });
-
-      if (res.existed) {
-        alert("Esse WhatsApp já está cadastrado. Vou abrir o cadastro.");
-        setSelectedId(whatsapp);
-        return;
-      }
-
-      await updateDoc(doc(db, "clientes", whatsapp), {
-        status: draft.status,
-        possuiImovel: draft.possuiImovel,
-        finalidade: draft.finalidade,
-        pesa: draft.pesa,
-        trava: draft.trava,
-        querSaber: draft.querSaber,
-        preferencia: draft.preferencia,
-        obs: draft.obs,
-        atualizadoEm: serverTimestamp(),
-      });
-
-      alert(`Cliente cadastrado com ticket #${res.ticket}`);
-      resetDraft();
-    } catch (e) {
-      alert(String(e?.message || e));
-    }
-  }
-
-  async function openByTicketOnEnter(e) {
-    if (e.key !== "Enter") return;
-    const t = normalizeTicket(queryText);
-    if (!t) return;
-
-    try {
-      const tSnap = await getDoc(doc(db, "tickets", t));
-      if (!tSnap.exists()) return alert(`Nenhum ticket #${t} encontrado.`);
-      setSelectedId(tSnap.data().clienteId);
-    } catch (err) {
-      alert(String(err?.message || err));
-    }
-  }
-
-  function fillDraftFromSelected() {
-    if (!selected) return;
-    setDraft({
-      whatsapp: selected.whatsapp,
-      nome: selected.nome || "",
-      status: selected.status || "Novo",
-      possuiImovel: selected.possuiImovel || "",
-      finalidade: selected.finalidade || "",
-      pesa: selected.pesa || "",
-      trava: selected.trava || "",
-      querSaber: selected.querSaber || "",
-      preferencia: selected.preferencia || "",
-      obs: selected.obs || "",
-    });
-  }
-
-  async function saveSelected() {
-    if (!selected) return;
-    const id = selected.whatsapp;
-
-    try {
-      await updateDoc(doc(db, "clientes", id), {
-        nome: draft.nome,
-        status: draft.status,
-        possuiImovel: draft.possuiImovel,
-        finalidade: draft.possuiImovel === "Sim" ? draft.finalidade : "",
-        pesa: draft.pesa,
-        trava: draft.trava,
-        querSaber: draft.querSaber,
-        preferencia: draft.preferencia,
-        obs: draft.obs,
-        atualizadoEm: serverTimestamp(),
-      });
-      alert("Salvo!");
-    } catch (e) {
-      alert(String(e?.message || e));
-    }
-  }
-
-  async function deleteClient(clientId) {
-    const ok = confirm(`Excluir cliente ${clientId}?`);
-    if (!ok) return;
-    await deleteDoc(doc(db, "clientes", clientId));
-    if (selectedId === clientId) setSelectedId(null);
-  }
-
-  async function addBonusTicketToSelected() {
-    if (!selected) return;
-    try {
-      const next = await allocateNextTicket();
-      const t = await addTicketToClient(selected.whatsapp, next);
-      alert(`Ticket bônus gerado: #${t}`);
-    } catch (e) {
-      alert(String(e?.message || e));
-    }
-  }
-
-  async function addIndication() {
-    if (!selected) return;
-    const indicadorId = selected.whatsapp;
-    const indicadoWhats = normalizePhone(indicando.whatsapp);
-    if (!indicadoWhats) return alert("Informe WhatsApp do indicado.");
-    if (indicadoWhats === indicadorId) return alert("Não pode indicar a si mesmo.");
-
-    try {
-      const created = await createClientIfNotExists({
-        whatsapp: indicadoWhats,
-        nome: indicando.nome,
-        indicadoPor: indicadorId,
-      });
-
-      const bonus = await allocateNextTicket();
-      const bonusTicket = await addTicketToClient(indicadorId, bonus);
-
-      await setDoc(doc(collection(db, "indicacoes")), {
-        deClienteId: indicadorId,
-        paraClienteId: indicadoWhats,
-        ticketGerado: bonusTicket,
-        criadoEm: serverTimestamp(),
-      });
-
-      alert(
-        `Indicação registrada!\nIndicado: ${indicadoWhats} (${created.existed ? "já existia" : "novo"})\nBônus: #${bonusTicket}`
-      );
-      setIndicando({ whatsapp: "", nome: "" });
-    } catch (e) {
-      alert(String(e?.message || e));
-    }
-  }
-
-  function exportCRMExcel() {
-    const rows = leads.map((l) => ({
-      whatsapp: l.whatsapp,
-      nome: l.nome || "",
-      status: l.status || "Novo",
-      numeros: Array.isArray(l.numeros) ? l.numeros.join(", ") : "",
-      qtd_numeros: Array.isArray(l.numeros) ? l.numeros.length : 0,
-      indicadoPor: l.indicadoPor || "",
-      possuiImovel: l.possuiImovel || "",
-      finalidade: l.finalidade || "",
-      pesa: l.pesa || "",
-      trava: l.trava || "",
-      querSaber: l.querSaber || "",
-      preferencia: l.preferencia || "",
-      obs: l.obs || "",
-    }));
-
-    const ws = XLSX.utils.json_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "CRM");
-    XLSX.writeFile(wb, `crm_pesquisa_${new Date().toISOString().slice(0, 10)}.xlsx`);
-  }
-
-  async function exportTicketsPDF() {
-    const snap = await getDocs(collection(db, "tickets"));
-    const nums = snap.docs
-      .map((d) => String(d.id))
-      .filter(Boolean)
-      .sort((a, b) => Number(a) - Number(b));
-
-    const pdf = new jsPDF({ unit: "mm", format: "a4" });
-    const pageW = 210;
-    const pageH = 297;
-    const margin = 10;
-
-    const cols = 5;
-    const rowH = 12;
-    const colW = (pageW - margin * 2) / cols;
-
-    pdf.setFont("helvetica", "bold");
-    pdf.setFontSize(12);
-    pdf.text("Números do Sorteio", margin, margin);
-
-    pdf.setFont("helvetica", "normal");
-    pdf.setFontSize(14);
-
-    let x = margin;
-    let y = margin + 10;
-
-    for (let i = 0; i < nums.length; i++) {
-      const n = nums[i];
-
-      if (y > pageH - margin - rowH) {
-        pdf.addPage();
-        x = margin;
-        y = margin;
-      }
-
-      pdf.rect(x, y - 8, colW - 2, rowH);
-      pdf.text(String(n), x + 4, y);
-
-      x += colW;
-      if ((i + 1) % cols === 0) {
-        x = margin;
-        y += rowH + 2;
-      }
-    }
-
-    pdf.save(`numeros_sorteio_${new Date().toISOString().slice(0, 10)}.pdf`);
-  }
-
-  if (!authReady) return <div className="p-6 text-sm text-neutral-700">Carregando…</div>;
-
-  if (!user) {
-    return (
-      <div className="min-h-screen bg-neutral-50">
-        <div className="mx-auto flex max-w-xl flex-col gap-4 px-4 py-12">
-          <h1 className="text-2xl font-semibold">CRM Pesquisa</h1>
-          <p className="text-sm text-neutral-600">Faça login com Google para acessar.</p>
-          <button
-            onClick={login}
-            className="rounded-2xl bg-neutral-900 px-4 py-3 text-sm font-semibold text-white hover:opacity-90"
-          >
-            Entrar com Google
-          </button>
-          <div className="text-xs text-neutral-500">
-            Se der erro, adicione seu domínio do GitHub Pages em Authentication → Domínios autorizados.
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="min-h-screen bg-neutral-50">
-      <div className="mx-auto max-w-6xl px-4 py-6">
-        <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">CRM Pesquisa</h1>
-            <p className="mt-1 text-sm text-neutral-600">
-              Digite o <b>ticket</b> e aperte Enter para abrir o dono.
-            </p>
-            <div className="mt-1 text-xs text-neutral-500">Logado como: {user.email}</div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button onClick={exportCRMExcel} className="rounded-2xl border bg-white px-4 py-2 text-sm font-medium">
-              Baixar CRM (Excel)
-            </button>
-            <button onClick={exportTicketsPDF} className="rounded-2xl border bg-white px-4 py-2 text-sm font-medium">
-              Baixar números (PDF)
-            </button>
-            <button onClick={logout} className="rounded-2xl border bg-white px-4 py-2 text-sm font-medium">
-              Sair
-            </button>
-          </div>
-        </header>
-
-        <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
-          <div className="rounded-2xl border bg-white p-4 shadow-sm lg:col-span-1">
-            <div className="flex items-center justify-between">
-              <div className="text-base font-semibold">Cadastrar cliente</div>
-              <button onClick={resetDraft} className="rounded-xl border px-3 py-1.5 text-xs font-medium">
-                Limpar
-              </button>
-            </div>
-
-            <div className="mt-4 grid gap-3">
-              <Field label="WhatsApp (docId)">
-                <input
-                  ref={numeroRef}
-                  value={draft.whatsapp}
-                  onChange={(e) => setDraft((d) => ({ ...d, whatsapp: normalizePhone(e.target.value) }))}
-                  inputMode="numeric"
-                  placeholder="Ex.: 66992544656"
-                  className="w-full rounded-xl border px-3 py-2 text-sm outline-none"
-                />
-              </Field>
-
-              <Field label="Nome">
-                <input
-                  value={draft.nome}
-                  onChange={(e) => setDraft((d) => ({ ...d, nome: e.target.value }))}
-                  placeholder="Nome do cliente"
-                  className="w-full rounded-xl border px-3 py-2 text-sm outline-none"
-                />
-              </Field>
-
-              <Field label="Primeiro número do sorteio">
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setTicketMode("auto")}
-                    className={"rounded-xl border px-3 py-2 text-sm font-medium " + (ticketMode === "auto" ? "bg-neutral-900 text-white" : "")}
-                  >
-                    Gerar automático
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTicketMode("manual")}
-                    className={"rounded-xl border px-3 py-2 text-sm font-medium " + (ticketMode === "manual" ? "bg-neutral-900 text-white" : "")}
-                  >
-                    Digitar número
-                  </button>
-                </div>
-
-                {ticketMode === "manual" && (
-                  <input
-                    value={ticketManual}
-                    onChange={(e) => setTicketManual(normalizeTicket(e.target.value))}
-                    inputMode="numeric"
-                    placeholder="Ex.: 1007"
-                    className="mt-2 w-full rounded-xl border px-3 py-2 text-sm outline-none"
-                  />
-                )}
-              </Field>
-
-              <button
-                onClick={createNewClient}
-                className="rounded-2xl bg-neutral-900 px-4 py-3 text-sm font-semibold text-white hover:opacity-90"
-              >
-                Salvar cliente
-              </button>
-            </div>
-          </div>
-
-          <div className="lg:col-span-2">
-            <div className="rounded-2xl border bg-white p-4 shadow-sm">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex-1">
-                  <div className="text-base font-semibold">Buscar</div>
-                  <input
-                    value={queryText}
-                    onChange={(e) => setQueryText(e.target.value)}
-                    onKeyDown={openByTicketOnEnter}
-                    placeholder="Digite o ticket (1007) e ENTER, ou busque por nome/WhatsApp"
-                    className="mt-2 w-full rounded-xl border px-3 py-2 text-sm outline-none"
-                  />
-                </div>
-
-                <div className="w-full sm:w-56">
-                  <div className="mb-1 text-xs font-medium text-neutral-600">Filtrar status</div>
-                  <select
-                    value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value)}
-                    className="w-full rounded-xl border px-3 py-2 text-sm outline-none"
-                  >
-                    <option value="Todos">Todos</option>
-                    {STATUS.map((s) => (
-                      <option key={s} value={s}>{s}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="mt-4 grid gap-3">
-                {filtered.map((l) => (
-                  <LeadCard
-                    key={l.whatsapp}
-                    lead={l}
-                    onOpen={() => { setSelectedId(l.whatsapp); fillDraftFromSelected(); }}
-                    onDelete={() => deleteClient(l.whatsapp)}
-                  />
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <Modal
-          open={!!selected}
-          title={selected ? `${selected.nome || "Cliente"} — ${selected.whatsapp}` : "Cliente"}
-          onClose={() => setSelectedId(null)}
-        >
-          {selected && (
-            <div className="grid gap-4">
-              <div className="rounded-2xl border bg-neutral-50 p-4">
-                <div className="text-sm font-semibold">Tickets do cliente</div>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {(selected.numeros || []).slice().sort((a, b) => Number(a) - Number(b)).map((n) => (
-                    <Pill key={n}>#{n}</Pill>
-                  ))}
-                </div>
-                <div className="mt-3">
-                  <button
-                    onClick={addBonusTicketToSelected}
-                    className="rounded-xl bg-neutral-900 px-3 py-2 text-sm font-medium text-white"
-                  >
-                    Gerar ticket bônus
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border bg-white p-4">
-                <div className="text-sm font-semibold">Indicação</div>
-                <p className="mt-1 text-xs text-neutral-600">
-                  Salva o indicado (com 1 ticket) e gera 1 ticket bônus para o indicador.
-                </p>
-
-                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <Field label="WhatsApp do indicado">
-                    <input
-                      value={indicando.whatsapp}
-                      onChange={(e) => setIndicando((d) => ({ ...d, whatsapp: normalizePhone(e.target.value) }))}
-                      inputMode="numeric"
-                      className="w-full rounded-xl border px-3 py-2 text-sm outline-none"
-                    />
-                  </Field>
-                  <Field label="Nome do indicado (opcional)">
-                    <input
-                      value={indicando.nome}
-                      onChange={(e) => setIndicando((d) => ({ ...d, nome: e.target.value }))}
-                      className="w-full rounded-xl border px-3 py-2 text-sm outline-none"
-                    />
-                  </Field>
-                </div>
-
-                <button
-                  onClick={addIndication}
-                  className="mt-3 rounded-2xl bg-neutral-900 px-4 py-2 text-sm font-semibold text-white"
-                >
-                  Salvar indicação e gerar bônus
-                </button>
-              </div>
-
-              <div className="flex gap-2">
-                <button
-                  onClick={saveSelected}
-                  className="rounded-2xl bg-neutral-900 px-4 py-2 text-sm font-semibold text-white"
-                >
-                  Salvar alterações
-                </button>
-              </div>
-            </div>
-          )}
-        </Modal>
-      </div>
-    </div>
-  );
-}
+textarea{ resize:none; }
+
+.hover\:bg-neutral-50:hover{ background:var(--soft); }
+.hover\:opacity-90:hover{ opacity:.9; }
+
+.bg-neutral-900{ background:#111; }
+.text-white{ color:#fff; }
+
+/* Modal */
+.fixed{ position:fixed; }
+.inset-0{ top:0; right:0; bottom:0; left:0; }
+.z-50{ z-index:50; }
+.justify-center{ justify-content:center; }
+.relative{ position:relative; }
+.absolute{ position:absolute; }
+.w-full{ width:100%; }
+.max-w-3xl{ max-width: 768px; }
+.shadow-xl{ box-shadow: 0 12px 30px rgba(0,0,0,.25); }
+.bg-black\/50{ background: rgba(0,0,0,.5); }
+.border-b{ border-bottom:1px solid var(--border); }
+
+/* Acessório */
+.cursor-pointer{ cursor:pointer; }
+.select-none{ user-select:none; }
+.hidden{ display:none; }
